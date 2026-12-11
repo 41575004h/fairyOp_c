@@ -1,0 +1,12 @@
+# Build artifacts
+*.o
+*.exe
+
+# Runtime data (high scores)
+highscore.txt
+
+# Editor / OS cruft
+*.swp
+*~
+Thumbs.db
+.DS_Store
