@@ -27,6 +27,8 @@ static HBRUSH g_brGhost[GHOST_COUNT];   /* ghost body colours */
 static HBRUSH g_brFright = NULL;        /* frightened dark blue */
 static HPEN   g_penWall = NULL, g_penDoor = NULL, g_penWhite = NULL, g_penStem = NULL;
 static HPEN   g_penFright = NULL;       /* dark-blue face on flashing ghosts */
+static HPEN   g_penHalo = NULL;         /* soft gold positioning halo ring   */
+static HPEN   g_penDir  = NULL;         /* bright yellow heading indicator   */
 
 /* ---- Palette (font atlas is cached per colour) -------------------------- */
 enum {
@@ -209,7 +211,13 @@ void UI_Init(HWND hwnd)
     if (g_bh <= 0) g_bh = WINDOW_H;
 
     g_hwnd   = hwnd;
-    g_bmp    = CreateCompatibleBitmap(NULL, g_bw, g_bh);
+    /* Create the back-buffer bitmap compatible with the WINDOW's DC (never
+     * with a memDC / plain screen DC): this guarantees the bitmap's pixel
+     * format matches the window surface, so the final BitBlt cannot come
+     * out black on 16-bit colour, RDP or mixed-DPI displays. */
+    HDC wndDC = GetDC(hwnd);
+    g_bmp    = CreateCompatibleBitmap(wndDC ? wndDC : NULL, g_bw, g_bh);
+    if (wndDC) ReleaseDC(hwnd, wndDC);
     g_backDC = CreateCompatibleDC(NULL);
     SelectObject(g_backDC, g_bmp);
 
@@ -219,8 +227,8 @@ void UI_Init(HWND hwnd)
     font_build_atlases();
 
     g_brBlack  = CreateSolidBrush(RGB(  0,   0,   0));
-    g_brYellow = CreateSolidBrush(RGB(255, 255,   0));
-    g_brDot    = CreateSolidBrush(RGB(255, 184, 174));
+    g_brYellow = CreateSolidBrush(RGB(255, 235,   0));   /* bright pure yellow */
+    g_brDot    = CreateSolidBrush(RGB(255, 195, 165));   /* soft pale beige    */
     g_brRed    = CreateSolidBrush(RGB(255,  40,  40));
     g_brGreen  = CreateSolidBrush(RGB( 40, 200,  40));
     g_brOrange = CreateSolidBrush(RGB(255, 160,  60));
@@ -230,6 +238,8 @@ void UI_Init(HWND hwnd)
     g_penWhite = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
     g_penStem  = CreatePen(PS_SOLID, 1, RGB( 40, 200,  40));
     g_penFright = CreatePen(PS_SOLID, 1, RGB( 45,  45, 230));
+    g_penHalo = CreatePen(PS_SOLID, 1, RGB(180, 160,   0));   /* gold ring    */
+    g_penDir  = CreatePen(PS_SOLID, 1, RGB(255, 235,   0));   /* heading line  */
     g_brGhost[0] = CreateSolidBrush(RGB(255,  40,  40));   /* Blinky */
     g_brGhost[1] = CreateSolidBrush(RGB(255, 184, 255));   /* Pinky  */
     g_brGhost[2] = CreateSolidBrush(RGB(  0, 255, 255));   /* Inky   */
@@ -253,12 +263,14 @@ void UI_Shutdown(void)
     for (int i = 0; i < GHOST_COUNT; i++) DeleteObject(g_brGhost[i]);
     DeleteObject(g_penWall);  DeleteObject(g_penDoor);
     DeleteObject(g_penWhite); DeleteObject(g_penStem); DeleteObject(g_penFright);
+    DeleteObject(g_penHalo); DeleteObject(g_penDir);
     g_brBlack = NULL; g_brYellow = NULL; g_brDot = NULL;
     g_brRed = NULL; g_brGreen = NULL; g_brOrange = NULL; g_brWhite = NULL;
     g_brFright = NULL;
     for (int i = 0; i < GHOST_COUNT; i++) g_brGhost[i] = NULL;
     g_penWall = NULL; g_penDoor = NULL; g_penWhite = NULL; g_penStem = NULL;
     g_penFright = NULL;
+    g_penHalo = NULL; g_penDir = NULL;
 }
 
 /* == PART 2: pieces ======================================================= */
@@ -358,10 +370,9 @@ void UI_DrawPacman(const Pacman *p)
     int py = MAZE_Y + (int)((p->row + p->subY) * TILE_PX);
     int cx = px + TILE_PX / 2, cy = py + TILE_PX / 2;
 
-    HBRUSH old = SelectObject(dc, g_brYellow);
-
     if (p->deathFrame > 0) {
         /* Death: mouth opens to a full circle while spinning and shrinking. */
+        HBRUSH old = SelectObject(dc, g_brYellow);
         int t = p->deathFrame > 60 ? 60 : p->deathFrame;
         float prog = t / 60.0f;
         int ma  = (int)(prog * 360);              /* mouth opens 0 -> 360 deg */
@@ -369,26 +380,62 @@ void UI_DrawPacman(const Pacman *p)
         int spin = (int)(prog * 360);             /* one full spin */
         if (ma < 360 && r > 0)
             pie_mouth(dc, cx, cy, r, spin, ma);
-    } else {
-        if (!p->alive) { SelectObject(dc, GetStockObject(WHITE_BRUSH)); goto restore; }
-        /* Mouth angle per animation phase (0 = nearly closed ... 2 = wide). */
-        static const int mouthAng[4] = { 12, 45, 80, 45 };
-        int ma = mouthAng[p->mouthPhase & 3];
-        /* Mouth direction in device coords (y grows downward):
-         * 0 = 3 o'clock, 90 = 6 o'clock, 180 = 9 o'clock, 270 = 12 o'clock. */
-        int dirAng = 0;
-        switch (p->dir) {
-            case DIR_UP:   dirAng = 270; break;
-            case DIR_DOWN: dirAng =  90; break;
-            case DIR_LEFT: dirAng = 180; break;
-            default:       dirAng =   0; break;   /* RIGHT / NONE */
-        }
-        /* Mouth gap centred on dirAng, opening ma degrees. */
-        pie_mouth(dc, cx, cy, 7, dirAng, ma);
+        SelectObject(dc, old);
+        return;
     }
 
-restore:
+    if (!p->alive) {
+        HBRUSH old = SelectObject(dc, GetStockObject(WHITE_BRUSH));
+        pie_mouth(dc, cx, cy, 7, 0, 360);
+        SelectObject(dc, old);
+        return;
+    }
+
+    /* Mouth angle per animation phase (0 = nearly closed ... 2 = wide). */
+    static const int mouthAng[4] = { 12, 45, 80, 45 };
+    int ma = mouthAng[p->mouthPhase & 3];
+    /* Mouth direction in device coords (y grows downward):
+     * 0 = 3 o'clock, 90 = 6 o'clock, 180 = 9 o'clock, 270 = 12 o'clock. */
+    int dirAng = 0;
+    switch (p->dir) {
+        case DIR_UP:   dirAng = 270; break;
+        case DIR_DOWN: dirAng =  90; break;
+        case DIR_LEFT: dirAng = 180; break;
+        default:       dirAng =   0; break;   /* RIGHT / NONE */
+    }
+
+    /* Positioning halo: a soft gold ring around Pac-Man so he is easy to
+     * locate at a glance (most useful during the READY! countdown). */
+    {
+        HGDIOBJ op = SelectObject(dc, g_penHalo);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Ellipse(dc, cx - 9, cy - 9, cx + 9, cy + 9);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+    }
+
+    /* White outline: a slightly larger pie drawn behind the yellow body gives
+     * a crisp 1px border so the bright yellow reads clearly against the maze. */
+    HBRUSH old = SelectObject(dc, g_brWhite);
+    pie_mouth(dc, cx, cy, 8, dirAng, ma);
+    SelectObject(dc, g_brYellow);
+    pie_mouth(dc, cx, cy, 7, dirAng, ma);
     SelectObject(dc, old);
+
+    /* Short heading indicator: a bright line just ahead of Pac-Man showing
+     * the direction he is facing / moving. */
+    if (p->dir != DIR_NONE) {
+        const double kDeg = 3.14159265358979323846 / 180.0;
+        double a = dirAng * kDeg;
+        int x1 = cx + (int)lround( 8.0 * cos(a));
+        int y1 = cy + (int)lround( 8.0 * sin(a));
+        int x2 = cx + (int)lround(11.0 * cos(a));
+        int y2 = cy + (int)lround(11.0 * sin(a));
+        HGDIOBJ op = SelectObject(dc, g_penDir);
+        MoveToEx(dc, x1, y1, NULL);
+        LineTo(dc, x2, y2);
+        SelectObject(dc, op);
+    }
 }
 
 /* ---- Ghost sprite core (also reused by the title screen) ---------------- */
@@ -779,15 +826,30 @@ static void ensure_backbuffer(void)
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     int w = (int)(rc.right - rc.left), h = (int)(rc.bottom - rc.top);
-    if (w <= 0 || h <= 0 || (w == g_bw && h == g_bh)) return;
+    /* Never build a 0-sized buffer (e.g. while the window is minimised):
+     * fall back to the fixed maze-derived size instead. */
+    if (w <= 0) w = WINDOW_W;
+    if (h <= 0) h = WINDOW_H;
+    if (w == g_bw && h == g_bh) return;
 
     if (g_bmp)              DeleteObject(g_bmp);
     if (g_backDC)           DeleteDC(g_backDC);
     g_bw = w; g_bh = h;
-    g_bmp    = CreateCompatibleBitmap(NULL, g_bw, g_bh);
+    /* Window-DC compatible bitmap: same pixel format as the window surface. */
+    HDC wndDC = GetDC(g_hwnd);
+    g_bmp    = CreateCompatibleBitmap(wndDC ? wndDC : NULL, g_bw, g_bh);
+    if (wndDC) ReleaseDC(g_hwnd, wndDC);
     g_backDC = CreateCompatibleDC(NULL);
     SelectObject(g_backDC, g_bmp);
     SetStretchBltMode(g_backDC, COLORONCOLOR);
+}
+
+/* Blit the finished back buffer onto an arbitrary DC (WM_PAINT support). */
+void UI_Present(HWND hwnd, HDC dstDC)
+{
+    (void)hwnd;
+    if (!g_backDC || !dstDC) return;
+    BitBlt(dstDC, 0, 0, g_bw, g_bh, g_backDC, 0, 0, SRCCOPY);
 }
 
 void UI_Render(const Game *g)

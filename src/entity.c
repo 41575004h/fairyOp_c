@@ -18,13 +18,15 @@
  */
 #include "entity.h"
 #include <stdlib.h>
+#include <math.h>
 
 /* ---- Tuning constants -------------------------------------------------- */
-#define PAC_SPEED        0.15f          /* tiles per frame                   */
-#define GHOST_SPEED      0.13f          /* base tiles per frame (level 1)    */
+#define PAC_SPEED        0.075f         /* tiles per frame (~4.5 tiles/s)    */
+#define GHOST_SPEED      0.06f          /* base tiles per frame (~3.6 tiles/s)*/
 #define GHOST_LEVEL_STEP 0.10f          /* +10% ghost speed per level above 1*/
 #define EYES_MULT        2.0f           /* eyes return at double speed       */
 #define FRIGHT_MULT      0.5f           /* frightened ghosts move at half    */
+#define TURN_SNAP        0.35f          /* junction snap tolerance (tiles)   */
 #define SCATTER_FRAMES   (7  * FPS)     /* patrol phase length               */
 #define CHASE_FRAMES     (20 * FPS)     /* chase phase length                */
 #define PINKY_AHEAD      4              /* tiles Pinky aims ahead of Pac-Man */
@@ -114,11 +116,47 @@ static void UpdatePacman(Entities *e, Maze *m, Dir input)
     if (!p->alive) return;
 
     /* Pre-input turn buffering: remember the held direction so an early
-     * press is not lost; it is applied at the next tile centre. */
+     * press is not lost. nextDir is NEVER cleared when the key is released,
+     * so a queued turn survives until it can legally be applied. */
     if (input != DIR_NONE) p->nextDir = input;
 
+    bool atCentre = (p->subX == 0.0f && p->subY == 0.0f);
+
+    /* 180-degree instant reversal anywhere in the corridor. Mid-tile the
+     * progress is mirrored (col += DX, sub = 1 - sub) so the sprite does not
+     * jump; at a tile centre the reversal tile must simply be walkable. */
+    if (p->nextDir != DIR_NONE && p->dir != DIR_NONE &&
+        IsOpposite(p->nextDir, p->dir)) {
+        bool canReverse = true;
+        if (atCentre)
+            canReverse = Map_Walkable(m, p->col + DX[p->nextDir],
+                                          p->row + DY[p->nextDir], false);
+        if (canReverse) {
+            if (!atCentre) {
+                p->col += DX[p->dir];
+                p->row += DY[p->dir];
+                p->subX = 1.0f - p->subX;
+                p->subY = 1.0f - p->subY;
+            }
+            p->dir = p->nextDir;
+            atCentre = (p->subX == 0.0f && p->subY == 0.0f);
+        }
+    }
+
+    /* Junction snap tolerance: just entered a tile (sub < TURN_SNAP) and the
+     * queued direction is a legal perpendicular turn -> align to the tile
+     * centre and turn immediately so early/late presses are not lost. */
+    if (p->nextDir != DIR_NONE && p->nextDir != p->dir &&
+        !IsOpposite(p->nextDir, p->dir) &&
+        fabs(p->subX) < TURN_SNAP && fabs(p->subY) < TURN_SNAP &&
+        Map_Walkable(m, p->col + DX[p->nextDir], p->row + DY[p->nextDir], false)) {
+        p->subX = p->subY = 0.0f;      /* snap back to the tile centre */
+        p->dir = p->nextDir;
+        atCentre = true;
+    }
+
     bool blocked = false;
-    if (p->subX == 0.0f && p->subY == 0.0f) {
+    if (atCentre) {
         /* Apply the queued turn when it is legal. */
         if (p->nextDir != DIR_NONE &&
             Map_Walkable(m, p->col + DX[p->nextDir], p->row + DY[p->nextDir], false))

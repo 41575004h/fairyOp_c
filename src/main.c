@@ -64,7 +64,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_RETURN: /* start from title */
             if (g_game.state == STATE_TITLE) {
                 g_game.state = STATE_READY;
-                g_game.stateTimer = 2 * FPS; /* ~2 s READY! */
+                g_game.stateTimer = FPS + FPS / 2; /* 1.5 s READY! */
                 Audio_Melody(MELODY_OPENING);
             }
             return 0;
@@ -88,6 +88,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         return 0;
+
+    case WM_ERASEBKGND:
+        /* Never let the class brush (black) flash over the frame: the
+         * back buffer is blitted in WM_PAINT instead. */
+        return 1;
+
+    case WM_PAINT: {
+        /* Repaint exposed areas straight from the finished back buffer. */
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        UI_Present(hwnd, dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
 
     case WM_DESTROY:
         g_running = false;
@@ -194,7 +208,7 @@ void Game_Update(Game *g, Dir input)
             } else {
                 Entities_ResetPositions(&g->ents);
                 g->state = STATE_READY;
-                g->stateTimer = 2 * FPS;
+                g->stateTimer = FPS + FPS / 2; /* 1.5 s READY! */
             }
         }
         break;
@@ -208,7 +222,7 @@ void Game_Update(Game *g, Dir input)
                 Map_Init(&g->maze, g->level);
                 Entities_Init(&g->ents, &g->maze);
                 g->state = STATE_READY;
-                g->stateTimer = 2 * FPS;
+                g->stateTimer = FPS + FPS / 2; /* 1.5 s READY! */
             }
         }
         break;
@@ -244,17 +258,30 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow)
                             NULL, NULL, hInst, NULL);
     if (!g_hwnd) return 1;
 
-    ShowWindow(g_hwnd, nShow);
-    UpdateWindow(g_hwnd);
-
     Game_Init(&g_game);
     UI_Init(g_hwnd);
     Audio_Init();
 
+    ShowWindow(g_hwnd, nShow);
+    /* Force the first paint now that the back buffer exists (UI_Init done). */
+    InvalidateRect(g_hwnd, NULL, TRUE);
+    UpdateWindow(g_hwnd);
+
     /* Fixed-timestep loop: one logic+render tick per FRAME_MS. */
     DWORD prev = GetTickCount();
     DWORD next = prev + FRAME_MS;
+    MSG msg;
     while (g_running) {
+        /* Pump all pending messages every frame so the window stays
+         * responsive (repaint, close, keyboard). Without this the OS marks
+         * the app "not responding" after ~5 s. Non-blocking: PeekMessage. */
+        while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) { g_running = false; break; }
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+        if (!g_running) break;
+
         DWORD now = GetTickCount();
         if (now < next) { Sleep(next - now); now = GetTickCount(); }
         next += FRAME_MS;

@@ -28,6 +28,11 @@ void UI_Shutdown(void);        /* release GDI resources */
  * back buffer and blit it to the window. Call once per tick. */
 void UI_Render(const Game *g);
 
+/* Blit the finished back buffer onto an arbitrary destination DC. Used by
+ * the WM_PAINT handler in main.c so exposed window areas are repainted from
+ * the back buffer instead of flashing the black class brush. */
+void UI_Present(HWND hwnd, HDC dstDC);
+
 /* ---- Individual pieces (also usable to compose a frame) ------------- */
 void UI_DrawMaze(const Game *g);
 void UI_DrawPacman(const Pacman *p);
