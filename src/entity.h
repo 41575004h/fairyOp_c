@@ -34,6 +34,9 @@ typedef struct {
     int         frightFrames; /* remaining frightened frames (last 2s flash) */
     int         houseTimer;   /* release countdown while inside the ghost house */
     bool        inHouse;
+    bool        decided;      /* direction already chosen at this tile centre */
+    int         prevCol, prevRow; /* tile last frame (anti-stuck watchdog)   */
+    int         stuckFrames;  /* frames the tile has not changed             */
 } Ghost;
 
 typedef struct {
@@ -46,8 +49,9 @@ typedef struct {
 /* Place Pac-Man and all 4 ghosts at their start positions for a new round. */
 void Entities_Init(Entities *e, const Maze *m);
 
-/* Reset positions only (after a death or a new level), keep score/combo reset. */
-void Entities_ResetPositions(Entities *e);
+/* Reset positions only (after a death or a new level), keep score/combo reset.
+ * The maze is needed to place the ghosts on legal tiles around the house. */
+void Entities_ResetPositions(Entities *e, const Maze *m);
 
 /* Advance one frame. `input` is the currently held direction (DIR_NONE = none).
  * `level` scales ghost speed. Handles movement, AI, tunnel wrap, animations. */

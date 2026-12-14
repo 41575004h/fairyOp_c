@@ -206,7 +206,7 @@ void Game_Update(Game *g, Dir input)
                     g->state = STATE_GAME_OVER;
                 }
             } else {
-                Entities_ResetPositions(&g->ents);
+                Entities_ResetPositions(&g->ents, &g->maze);
                 g->state = STATE_READY;
                 g->stateTimer = FPS + FPS / 2; /* 1.5 s READY! */
             }
