@@ -267,9 +267,17 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow)
     InvalidateRect(g_hwnd, NULL, TRUE);
     UpdateWindow(g_hwnd);
 
-    /* Fixed-timestep loop: one logic+render tick per FRAME_MS. */
-    DWORD prev = GetTickCount();
-    DWORD next = prev + FRAME_MS;
+    /* Fixed-timestep loop locked to 60 FPS with QueryPerformanceCounter.
+     * GetTickCount has ~15 ms granularity, which makes the frame cadence
+     * uneven (visible stutter); QPC gives sub-millisecond deadlines.
+     * One logic+render tick per 16.67 ms frame. */
+    LARGE_INTEGER qpcFreq, qpcNow, qpcNext;
+    QueryPerformanceFrequency(&qpcFreq);
+    QueryPerformanceCounter(&qpcNow);
+    const LONGLONG FRAME_TICKS = qpcFreq.QuadPart / FPS;  /* ~16.67 ms */
+    qpcNext = qpcNow;
+    qpcNext.QuadPart += FRAME_TICKS;
+
     MSG msg;
     while (g_running) {
         /* Pump all pending messages every frame so the window stays
@@ -282,10 +290,19 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow)
         }
         if (!g_running) break;
 
-        DWORD now = GetTickCount();
-        if (now < next) { Sleep(next - now); now = GetTickCount(); }
-        next += FRAME_MS;
-        if (now - next > FRAME_MS * 4) next = now + FRAME_MS; /* resync */
+        /* Wait for the frame deadline: Sleep most of the way, then spin for
+         * the final ~2 ms so the 16.67 ms cadence stays exact. */
+        for (;;) {
+            QueryPerformanceCounter(&qpcNow);
+            LONGLONG remain = qpcNext.QuadPart - qpcNow.QuadPart;
+            if (remain <= 0) break;
+            if (remain > qpcFreq.QuadPart / 500)   /* more than 2 ms left */
+                Sleep((DWORD)((remain * 1000) / qpcFreq.QuadPart) - 1);
+        }
+        qpcNext.QuadPart += FRAME_TICKS;
+        /* Resync if we fell more than 4 frames behind (debugger, stall). */
+        if (qpcNow.QuadPart - qpcNext.QuadPart > FRAME_TICKS * 4)
+            qpcNext.QuadPart = qpcNow.QuadPart + FRAME_TICKS;
 
         Game_Update(&g_game, PollDirection());
         UI_Render(&g_game);

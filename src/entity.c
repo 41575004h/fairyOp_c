@@ -3,14 +3,16 @@
  * Author: Justin_Chien <41575013h@gapps.ntnu.edu.tw>
  *
  * Movement model (shared by Pac-Man and ghosts):
- *   (col,row) is the tile the entity occupies; subX/subY in [0,1) is the
- *   progress from the CENTRE of that tile toward the centre of the next tile
- *   along `dir`. Pixel position for rendering:
- *       x = (col + DX[dir]*subX) * TILE_PX + TILE_PX/2
- *       y = (row + DY[dir]*subY) * TILE_PX + TILE_PX/2
- *   Direction is only re-decided when subX==subY==0 (entity at a tile centre).
- *   When progress reaches 1 the tile advances, sub resets to 0 and the side
- *   tunnel wrap is applied (Map_TunnelWrap).
+ *   (col,row) is the tile the entity occupies; subX/subY in [-0.5, +0.5) is
+ *   the SIGNED offset from the CENTRE of that tile (0.0f = dead centre).
+ *   Pixel position for rendering (matches ui.c exactly):
+ *       x = (col + subX) * TILE_PX + TILE_PX/2
+ *       y = (row + subY) * TILE_PX + TILE_PX/2
+ *   Movement is signed: sub += DX[dir]*speed. When |sub| crosses 0.5 the tile
+ *   advances (col++ / col-- etc.) and sub wraps by -1.0 / +1.0, which is
+ *   pixel-continuous: (col + 0.5) == (col + 1 - 0.5). The side tunnel wrap is
+ *   applied after every carry (Map_TunnelWrap).
+ *   Direction is only re-decided near a tile centre (within CENTER_EPS).
  *
  * Note on houseTimer: while a ghost is inside the ghost house it counts down
  * to its release; once outside, the same field is reused as the scatter/chase
@@ -26,7 +28,7 @@
 #define GHOST_LEVEL_STEP 0.10f          /* +10% ghost speed per level above 1*/
 #define EYES_MULT        2.0f           /* eyes return at double speed       */
 #define FRIGHT_MULT      0.5f           /* frightened ghosts move at half    */
-#define TURN_SNAP        0.35f          /* junction snap tolerance (tiles)   */
+#define CENTER_EPS       0.075f         /* tile-centre capture window (>= step)*/
 #define SCATTER_FRAMES   (7  * FPS)     /* patrol phase length               */
 #define CHASE_FRAMES     (20 * FPS)     /* chase phase length                */
 #define PINKY_AHEAD      4              /* tiles Pinky aims ahead of Pac-Man */
@@ -115,67 +117,56 @@ static void UpdatePacman(Entities *e, Maze *m, Dir input)
     }
     if (!p->alive) return;
 
-    /* Pre-input turn buffering: remember the held direction so an early
+    /* Pre-input turn buffering: remember the pressed direction so an early
      * press is not lost. nextDir is NEVER cleared when the key is released,
-     * so a queued turn survives until it can legally be applied. */
+     * so a queued turn survives until it can legally be applied at the next
+     * intersection where it is walkable. */
     if (input != DIR_NONE) p->nextDir = input;
 
-    bool atCentre = (p->subX == 0.0f && p->subY == 0.0f);
-
-    /* 180-degree instant reversal anywhere in the corridor. Mid-tile the
-     * progress is mirrored (col += DX, sub = 1 - sub) so the sprite does not
-     * jump; at a tile centre the reversal tile must simply be walkable. */
+    /* 180-degree instant reversal anywhere in the corridor: simply flip dir.
+     * sub is untouched, so the sprite's pixel position does not change and
+     * the movement reverses smoothly. No walkability check is needed: the
+     * tile behind is the one we just came from. */
     if (p->nextDir != DIR_NONE && p->dir != DIR_NONE &&
         IsOpposite(p->nextDir, p->dir)) {
-        bool canReverse = true;
-        if (atCentre)
-            canReverse = Map_Walkable(m, p->col + DX[p->nextDir],
-                                          p->row + DY[p->nextDir], false);
-        if (canReverse) {
-            if (!atCentre) {
-                p->col += DX[p->dir];
-                p->row += DY[p->dir];
-                p->subX = 1.0f - p->subX;
-                p->subY = 1.0f - p->subY;
-            }
-            p->dir = p->nextDir;
-            atCentre = (p->subX == 0.0f && p->subY == 0.0f);
-        }
-    }
-
-    /* Junction snap tolerance: just entered a tile (sub < TURN_SNAP) and the
-     * queued direction is a legal perpendicular turn -> align to the tile
-     * centre and turn immediately so early/late presses are not lost. */
-    if (p->nextDir != DIR_NONE && p->nextDir != p->dir &&
-        !IsOpposite(p->nextDir, p->dir) &&
-        fabs(p->subX) < TURN_SNAP && fabs(p->subY) < TURN_SNAP &&
-        Map_Walkable(m, p->col + DX[p->nextDir], p->row + DY[p->nextDir], false)) {
-        p->subX = p->subY = 0.0f;      /* snap back to the tile centre */
         p->dir = p->nextDir;
-        atCentre = true;
     }
 
-    bool blocked = false;
-    if (atCentre) {
-        /* Apply the queued turn when it is legal. */
-        if (p->nextDir != DIR_NONE &&
-            Map_Walkable(m, p->col + DX[p->nextDir], p->row + DY[p->nextDir], false))
+    /* Tile-centre window: within CENTER_EPS of the tile centre. Because the
+     * per-frame step (PAC_SPEED) is <= CENTER_EPS, the centre crossing is
+     * always captured within one frame, so turns are never missed. */
+    if (fabs(p->subX) <= CENTER_EPS && fabs(p->subY) <= CENTER_EPS) {
+        /* Queued turn: apply it only when the queued direction is a legal
+         * perpendicular move from this tile. Snap to the corridor centre,
+         * set dir, and ONLY THEN consume nextDir. If it is not walkable
+         * here, nextDir is kept for the next intersection. */
+        if (p->nextDir != DIR_NONE && p->nextDir != p->dir &&
+            Map_Walkable(m, p->col + DX[p->nextDir],
+                             p->row + DY[p->nextDir], false)) {
+            p->subX = p->subY = 0.0f;   /* align to corridor centre */
             p->dir = p->nextDir;
+            p->nextDir = DIR_NONE;      /* consume only after applying */
+        }
         /* Facing a wall: stop here but keep facing it (mouth stays visible). */
         if (p->dir != DIR_NONE &&
-            !Map_Walkable(m, p->col + DX[p->dir], p->row + DY[p->dir], false))
-            blocked = true;
+            !Map_Walkable(m, p->col + DX[p->dir], p->row + DY[p->dir], false)) {
+            p->subX = p->subY = 0.0f;   /* sit exactly at the tile centre */
+            p->mouthPhase = 1;          /* slightly open at wall */
+            return;
+        }
     }
 
-    if (!blocked && p->dir != DIR_NONE) {
-        p->subX += (DX[p->dir] != 0) ? PAC_SPEED : 0.0f;
-        p->subY += (DY[p->dir] != 0) ? PAC_SPEED : 0.0f;
-        if (p->subX >= 1.0f || p->subY >= 1.0f) {
-            p->subX = p->subY = 0.0f;
-            p->col += DX[p->dir];
-            p->row += DY[p->dir];
-            Map_TunnelWrap(m, &p->col, &p->row);
-        }
+    if (p->dir != DIR_NONE) {
+        /* Signed movement: sub advances toward the direction of travel. */
+        p->subX += DX[p->dir] * PAC_SPEED;
+        p->subY += DY[p->dir] * PAC_SPEED;
+        /* Carry into the next tile when the tile border (+/-0.5) is crossed.
+         * The wrap is pixel-continuous, so the sprite never teleports. */
+        if (p->subX >= 0.5f)  { p->col++; p->subX -= 1.0f; }
+        if (p->subX <= -0.5f) { p->col--; p->subX += 1.0f; }
+        if (p->subY >= 0.5f)  { p->row++; p->subY -= 1.0f; }
+        if (p->subY <= -0.5f) { p->row--; p->subY += 1.0f; }
+        Map_TunnelWrap(m, &p->col, &p->row);
         p->mouthPhase = (p->mouthPhase + 1) % 4;   /* chomp while moving */
     } else {
         p->mouthPhase = 1;                          /* slightly open at wall */
@@ -184,12 +175,13 @@ static void UpdatePacman(Entities *e, Maze *m, Dir input)
 
 /* ---- Ghost house --------------------------------------------------------- */
 
-/* Bob up and down inside the house while waiting for release. */
+/* Bob up and down inside the house while waiting for release. Smooth
+ * ping-pong within the [-0.5, +0.5) sub range (0 = house-tile centre). */
 static void BobInHouse(Ghost *g)
 {
-    g->subY += 0.02f;
-    if (g->subY >= 0.5f) { g->subY = 0.5f; g->dir = DIR_DOWN; }
-    else if (g->subY <= 0.0f) { g->subY = 0.0f; g->dir = DIR_UP; }
+    g->subY += (g->dir == DIR_UP) ? -0.02f : 0.02f;
+    if (g->subY <= -0.4f) { g->subY = -0.4f; g->dir = DIR_DOWN; }
+    else if (g->subY >= 0.4f) { g->subY = 0.4f; g->dir = DIR_UP; }
 }
 
 /* Place a released ghost on the house door tile, facing out (UP). */
@@ -333,8 +325,12 @@ static void UpdateGhost(Entities *e, Maze *m, Ghost *g, int level)
     else if (g->state == GHOST_SCATTER) ScatterCorner(g, &tc, &tr);
     else                              ChaseTarget(e, g, &tc, &tr);
 
-    /* Move; re-decide direction only at tile centres. */
-    if (g->subX == 0.0f && g->subY == 0.0f) {
+    /* Move; re-decide direction only near tile centres. The tolerance window
+     * (CENTER_EPS >= per-frame step) guarantees the centre crossing is always
+     * caught within one frame, so ghosts never twitch or skip decision
+     * points, in every state (house exit, chase, frightened, eyes-return). */
+    if (fabs(g->subX) <= CENTER_EPS && fabs(g->subY) <= CENTER_EPS) {
+        g->subX = g->subY = 0.0f;   /* snap to the tile centre */
         Dir d = ChooseDir(m, g, tc, tr, g->state == GHOST_FRIGHTENED);
         if (d != DIR_NONE) g->dir = d;
         else if (g->state == GHOST_EYES) {
@@ -353,14 +349,15 @@ static void UpdateGhost(Entities *e, Maze *m, Ghost *g, int level)
     }
 
     if (g->dir != DIR_NONE) {
-        g->subX += (DX[g->dir] != 0) ? speed : 0.0f;
-        g->subY += (DY[g->dir] != 0) ? speed : 0.0f;
-        if (g->subX >= 1.0f || g->subY >= 1.0f) {
-            g->subX = g->subY = 0.0f;
-            g->col += DX[g->dir];
-            g->row += DY[g->dir];
-            Map_TunnelWrap(m, &g->col, &g->row);
-        }
+        /* Signed movement on the same basis as Pac-Man (0 = tile centre). */
+        g->subX += DX[g->dir] * speed;
+        g->subY += DY[g->dir] * speed;
+        /* Pixel-continuous carry at the tile border (+/-0.5). */
+        if (g->subX >= 0.5f)  { g->col++; g->subX -= 1.0f; }
+        if (g->subX <= -0.5f) { g->col--; g->subX += 1.0f; }
+        if (g->subY >= 0.5f)  { g->row++; g->subY -= 1.0f; }
+        if (g->subY <= -0.5f) { g->row--; g->subY += 1.0f; }
+        Map_TunnelWrap(m, &g->col, &g->row);
     }
 }
 
@@ -468,23 +465,13 @@ void Entities_PowerPellet(Entities *e, int level)
         Ghost *g = &e->g[i];
         if (g->state == GHOST_EYES || g->inHouse) continue; /* unaffected */
 
-        /* Classic instant reversal. Mid-tile the progress must be mirrored
-         * (col += DX, sub = 1 - sub) so the sprite does not jump. */
-        if (g->subX == 0.0f && g->subY == 0.0f) {
-            if (g->dir == DIR_UP) g->dir = DIR_DOWN;
-            else if (g->dir == DIR_DOWN) g->dir = DIR_UP;
-            else if (g->dir == DIR_LEFT) g->dir = DIR_RIGHT;
-            else if (g->dir == DIR_RIGHT) g->dir = DIR_LEFT;
-        } else {
-            g->col += DX[g->dir];
-            g->row += DY[g->dir];
-            g->subX = 1.0f - g->subX;
-            g->subY = 1.0f - g->subY;
-            if (g->dir == DIR_UP) g->dir = DIR_DOWN;
-            else if (g->dir == DIR_DOWN) g->dir = DIR_UP;
-            else if (g->dir == DIR_LEFT) g->dir = DIR_RIGHT;
-            else if (g->dir == DIR_RIGHT) g->dir = DIR_LEFT;
-        }
+        /* Classic instant reversal: in the signed-sub basis this is just a
+         * dir flip. sub is untouched, so the sprite's pixel position does not
+         * change and the ghost smoothly walks back the way it came. */
+        if (g->dir == DIR_UP) g->dir = DIR_DOWN;
+        else if (g->dir == DIR_DOWN) g->dir = DIR_UP;
+        else if (g->dir == DIR_LEFT) g->dir = DIR_RIGHT;
+        else if (g->dir == DIR_RIGHT) g->dir = DIR_LEFT;
 
         g->state = GHOST_FRIGHTENED;
         g->frightFrames = frames;
