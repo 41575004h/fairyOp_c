@@ -29,6 +29,8 @@ static HPEN   g_penWall = NULL, g_penDoor = NULL, g_penWhite = NULL, g_penStem =
 static HPEN   g_penFright = NULL;       /* dark-blue face on flashing ghosts */
 static HPEN   g_penHalo = NULL;         /* soft gold positioning halo ring   */
 static HPEN   g_penDir  = NULL;         /* bright yellow heading indicator   */
+static HFONT  g_hudFont = NULL;         /* bold ~30px HUD font (GDI)         */
+static HFONT  g_hudFontSm = NULL;       /* bold ~20px HUD font (high score)  */
 
 /* ---- Palette (font atlas is cached per colour) -------------------------- */
 enum {
@@ -40,12 +42,12 @@ static const COLORREF kPalette[C_COUNT] = {
     RGB(255, 255, 255),  /* white    */
     RGB(255, 255,   0),  /* yellow   */
     RGB(  0, 255, 255),  /* cyan     */
-    RGB(255,  40,  40),  /* red      */
+    RGB(255,   0,   0),  /* red (Blinky)   */
     RGB( 60,  60, 255),  /* maze blue*/
-    RGB(255, 184, 255),  /* pink     */
-    RGB(255, 160,  60),  /* orange   */
+    RGB(255, 184, 255),  /* pink (Pinky)   */
+    RGB(255, 184,  82),  /* orange (Clyde) */
     RGB( 40, 255,  40),  /* green    */
-    RGB( 45,  45, 230),  /* frightened dark blue */
+    RGB( 33,  33, 255),  /* frightened dark blue */
     RGB(130, 130, 130),  /* gray     */
 };
 
@@ -237,14 +239,24 @@ void UI_Init(HWND hwnd)
     g_penDoor  = CreatePen(PS_SOLID, 2, RGB(255, 184, 255));
     g_penWhite = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
     g_penStem  = CreatePen(PS_SOLID, 1, RGB( 40, 200,  40));
-    g_penFright = CreatePen(PS_SOLID, 1, RGB( 45,  45, 230));
+    g_penFright = CreatePen(PS_SOLID, 1, RGB( 33,  33, 255));
     g_penHalo = CreatePen(PS_SOLID, 1, RGB(180, 160,   0));   /* gold ring    */
     g_penDir  = CreatePen(PS_SOLID, 1, RGB(255, 235,   0));   /* heading line  */
-    g_brGhost[0] = CreateSolidBrush(RGB(255,  40,  40));   /* Blinky */
+    g_brGhost[0] = CreateSolidBrush(RGB(255,   0,   0));   /* Blinky */
     g_brGhost[1] = CreateSolidBrush(RGB(255, 184, 255));   /* Pinky  */
     g_brGhost[2] = CreateSolidBrush(RGB(  0, 255, 255));   /* Inky   */
-    g_brGhost[3] = CreateSolidBrush(RGB(255, 160,  60));   /* Clyde  */
-    g_brFright   = CreateSolidBrush(RGB( 45,  45, 230));
+    g_brGhost[3] = CreateSolidBrush(RGB(255, 184,  82));   /* Clyde  */
+    g_brFright   = CreateSolidBrush(RGB( 33,  33, 255));
+
+    /* Large bold GDI font for the HUD score/level text. */
+    g_hudFont = CreateFontA(-30, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                            DEFAULT_PITCH | FF_SWISS, "Arial");
+    g_hudFontSm = CreateFontA(-20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                              CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                              DEFAULT_PITCH | FF_SWISS, "Arial");
 }
 
 void UI_Shutdown(void)
@@ -264,6 +276,7 @@ void UI_Shutdown(void)
     DeleteObject(g_penWall);  DeleteObject(g_penDoor);
     DeleteObject(g_penWhite); DeleteObject(g_penStem); DeleteObject(g_penFright);
     DeleteObject(g_penHalo); DeleteObject(g_penDir);
+    DeleteObject(g_hudFont); DeleteObject(g_hudFontSm);
     g_brBlack = NULL; g_brYellow = NULL; g_brDot = NULL;
     g_brRed = NULL; g_brGreen = NULL; g_brOrange = NULL; g_brWhite = NULL;
     g_brFright = NULL;
@@ -271,6 +284,7 @@ void UI_Shutdown(void)
     g_penWall = NULL; g_penDoor = NULL; g_penWhite = NULL; g_penStem = NULL;
     g_penFright = NULL;
     g_penHalo = NULL; g_penDir = NULL;
+    g_hudFont = NULL; g_hudFontSm = NULL;
 }
 
 /* == PART 2: pieces ======================================================= */
@@ -464,18 +478,22 @@ static void ghost_sprite(HDC dc, int x, int y, HBRUSH brBody, Dir dir,
     /* Face colour: white normally, dark blue when the body flashes white. */
     HBRUSH brFace = (fright && flash) ? g_brFright : g_brWhite;
     HPEN penFace  = (fright && flash) ? g_penFright : g_penWhite;
+    HGDIOBJ oldBrush = SelectObject(dc, brFace);
+    HGDIOBJ oldPen   = SelectObject(dc, penFace);
 
     if (fright && !eyesOnly) {
-        /* Frightened face: square eyes + zigzag mouth. */
-        SelectObject(dc, brFace);
-        Rectangle(dc, x + 3, y + 4, x + 5, y + 6);
-        Rectangle(dc, x + 9, y + 4, x + 11, y + 6);
-        HPEN oldPen = SelectObject(dc, penFace);
-        POINT zig[5] = {
-            {x + 2, y + 10}, {x + 4, y + 8}, {x + 6, y + 10},
-            {x + 8, y + 8},  {x + 10, y + 10},
+        /* Frightened face: two small pale dot eyes + wavy zigzag mouth
+         * (no normal big eyes). Dots are pale white on the dark-blue body,
+         * dark blue while the body flashes white. */
+        Ellipse(dc, x + 3, y + 4, x + 6, y + 7);
+        Ellipse(dc, x + 8, y + 4, x + 11, y + 7);
+        POINT zig[7] = {
+            {x + 2, y + 10}, {x + 3, y +  8}, {x + 5, y + 10},
+            {x + 7, y +  8}, {x + 9, y + 10}, {x + 11, y + 8},
+            {x + 12, y + 10},
         };
-        Polyline(dc, zig, 5);
+        Polyline(dc, zig, 7);
+        SelectObject(dc, oldBrush);
         SelectObject(dc, oldPen);
         return;
     }
@@ -495,6 +513,8 @@ static void ghost_sprite(HDC dc, int x, int y, HBRUSH brBody, Dir dir,
     SelectObject(dc, g_brFright);
     Rectangle(dc, x + 3 + dx, y + 4 + dy, x + 5 + dx, y + 6 + dy);
     Rectangle(dc, x + 9 + dx, y + 4 + dy, x + 11 + dx, y + 6 + dy);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
 }
 
 void UI_DrawGhost(const Ghost *gh)
@@ -569,30 +589,42 @@ void UI_DrawHud(const Game *g)
     HDC dc = g_backDC;
     char buf[32];
 
-    /* Row 1: SCORE (left) and HIGH SCORE (right). */
+    SetBkMode(dc, TRANSPARENT);
+
+    /* Row 1: SCORE (left, bright white, bold ~30px) + lives icons (right). */
+    HGDIOBJ oldFont = SelectObject(dc, g_hudFont);
+    SetTextColor(dc, RGB(255, 255, 255));
     snprintf(buf, sizeof buf, "SCORE %06d", g->score);
-    draw_text(dc, 8, 6, buf, 1, C_WHITE);
+    TextOutA(dc, 8, 2, buf, (int)strlen(buf));
 
-    int hi = g->highscores.count > 0 ? g->highscores.list[0].score : 0;
-    if (g->score > hi) hi = g->score;
-    snprintf(buf, sizeof buf, "HIGH SCORE %06d", hi);
-    draw_text_c(dc, WINDOW_W / 2 + 70, 6, buf, 1, C_WHITE);
-
-    /* Row 2: LEVEL (left), lives as mini pac-man icons (centre), fruit (right). */
-    snprintf(buf, sizeof buf, "LEVEL %d", g->level);
-    draw_text(dc, 8, 20, buf, 1, C_CYAN);
-
-    /* Lives: one small pac-man per remaining life. */
+    /* Lives: enlarged yellow pac-man icons, one per remaining life. */
     int lives = g->lives;
     if (lives > 5) lives = 5;
     for (int i = 0; i < lives; i++) {
-        int lx = 150 + i * 18, ly = 24;
+        int lx = WINDOW_W - 20 - i * 26, ly = 17;
         HBRUSH old = SelectObject(dc, g_brYellow);
-        pie_mouth(dc, lx, ly, 6, 0, 60);  /* mouth faces right */
+        pie_mouth(dc, lx, ly, 10, 0, 60);  /* mouth faces right */
         SelectObject(dc, old);
     }
 
-    /* Fruit indicator for the current level (right side of row 2). */
+    /* Row 2: LEVEL (left, bright yellow, bold ~30px). */
+    SetTextColor(dc, RGB(255, 255, 0));
+    snprintf(buf, sizeof buf, "LEVEL %d", g->level);
+    TextOutA(dc, 8, 34, buf, (int)strlen(buf));
+    SelectObject(dc, oldFont);
+
+    /* HIGH SCORE (right of row 2, smaller bold font so it fits). */
+    SelectObject(dc, g_hudFontSm);
+    SetTextColor(dc, RGB(255, 255, 255));
+    int hi = g->highscores.count > 0 ? g->highscores.list[0].score : 0;
+    if (g->score > hi) hi = g->score;
+    snprintf(buf, sizeof buf, "HIGH SCORE %06d", hi);
+    SIZE tb;
+    GetTextExtentPoint32A(dc, buf, (int)strlen(buf), &tb);
+    TextOutA(dc, WINDOW_W - 34 - tb.cx, 40, buf, (int)strlen(buf));
+    SelectObject(dc, oldFont);
+
+    /* Fruit indicator for the current level (far right of row 2). */
     FruitType show = FRUIT_NONE;
     switch (g->level) {
         case 1: show = FRUIT_CHERRY;     break;
@@ -600,7 +632,7 @@ void UI_DrawHud(const Game *g)
         default: show = FRUIT_ORANGE;    break;
     }
     if (show != FRUIT_NONE)
-        fruit_sprite(dc, WINDOW_W - 16, 24, show);
+        fruit_sprite(dc, WINDOW_W - 14, 49, show);
 }
 
 /* ---- Floating score popups (+200 / +400 / +800 / +1600) ---------------- */

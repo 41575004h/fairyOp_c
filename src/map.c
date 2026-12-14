@@ -11,6 +11,7 @@
  *
  * Build: see Makefile (gcc -std=c11 -Wall -O2 ... -lgdi32 -lwinmm).
  */
+#include <stdlib.h>
 #include <string.h>
 #include "map.h"
 
@@ -135,6 +136,53 @@ static const char *L3[MAZE_ROWS] = {
  * ====================================================================== */
 static int s_totalDots;    /* total dots+pellets at level start */
 static int s_fruitStage;   /* 0 = first spawn, 1 = second, 2 = done */
+
+/* Preferred fruit spot: corridor tile just below the ghost house. */
+#define FRUIT_PREF_COL 13
+#define FRUIT_PREF_ROW 20
+
+/* True if (col,row) is an ordinary walkable path tile (dot / pellet / empty /
+ * tunnel) — never wall, house interior or door. */
+static bool FruitSpotLegal(const Maze *m, int col, int row)
+{
+    TileType t;
+
+    if (col < 0 || col >= MAZE_COLS || row < 0 || row >= MAZE_ROWS)
+        return false;
+
+    t = m->grid[row][col];
+    return t == TILE_EMPTY || t == TILE_DOT ||
+           t == TILE_POWER || t == TILE_TUNNEL;
+}
+
+/* Find the nearest legal fruit tile to the preferred spot (diamond scan,
+ * ring by ring). Returns false only if the grid has no legal tile at all. */
+static bool FindFruitSpot(Maze *m, int prefCol, int prefRow)
+{
+    int ring, dc, dr;
+
+    if (FruitSpotLegal(m, prefCol, prefRow)) {
+        m->fruitCol = prefCol;
+        m->fruitRow = prefRow;
+        return true;
+    }
+
+    for (ring = 1; ring < MAZE_COLS + MAZE_ROWS; ring++) {
+        for (dr = -ring; dr <= ring; dr++) {
+            for (dc = -ring; dc <= ring; dc++) {
+                /* diamond ring only: |dc| + |dr| == ring */
+                if (abs(dc) + abs(dr) != ring)
+                    continue;
+                if (FruitSpotLegal(m, prefCol + dc, prefRow + dr)) {
+                    m->fruitCol = prefCol + dc;
+                    m->fruitRow = prefRow + dr;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
 
 /* ======================================================================
  * Map_Init - fill grid, reset counters, set up fruit spawn schedule.
@@ -302,9 +350,14 @@ void Map_UpdateFruit(Maze *m)
         else
             m->fruit = FRUIT_ORANGE;
 
-        /* Position: row 20, col 13 (below ghost house) */
-        m->fruitCol = 13;
-        m->fruitRow = 20;
+        /* Position: nearest legal walkable tile to the preferred spot
+         * below the ghost house (the preferred tile may be a wall after
+         * level tweaks, so fall back to a diamond-ring search). */
+        if (!FindFruitSpot(m, FRUIT_PREF_COL, FRUIT_PREF_ROW)) {
+            /* No legal tile found — do not spawn this fruit. */
+            m->fruit = FRUIT_NONE;
+            return;
+        }
         m->fruitFrames = 9 * FPS;
 
         /* Advance stage and set next spawn threshold */

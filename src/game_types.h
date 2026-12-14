@@ -16,9 +16,9 @@
 #define TILE_PX        16                              /* pixels per tile      */
 #define MAZE_COLS      28                              /* classic maze width   */
 #define MAZE_ROWS      31                              /* classic maze height  */
-#define HUD_ROWS       2                               /* top status-bar rows  */
+#define HUD_ROWS       4                               /* top status-bar rows  */
 #define WINDOW_W       (MAZE_COLS * TILE_PX)           /* 448                  */
-#define WINDOW_H       ((MAZE_ROWS + HUD_ROWS) * TILE_PX) /* 528               */
+#define WINDOW_H       ((MAZE_ROWS + HUD_ROWS) * TILE_PX) /* 560               */
 #define FPS            60
 #define FRAME_MS       (1000 / FPS)
 

@@ -194,7 +194,9 @@ static void ReleaseFromHouse(const Maze *m, Ghost *g)
     g->row = doorRow;
     g->subX = g->subY = 0.0f;
     g->dir = DIR_UP;
-    g->state = GHOST_SCATTER;
+    /* Keep the frightened state if a power pellet was eaten while this ghost
+     * was still waiting inside the house; otherwise start in scatter. */
+    g->state = (g->frightFrames > 0) ? GHOST_FRIGHTENED : GHOST_SCATTER;
     g->houseTimer = SCATTER_FRAMES;   /* houseTimer now counts the mode phase */
 }
 
@@ -388,8 +390,9 @@ void Entities_Init(Entities *e, const Maze *m)
     b->houseTimer = SCATTER_FRAMES;
     b->inHouse = false;
 
-    /* Pinky / Inky / Clyde wait inside the house with staggered release. */
-    static const int REL[3]       = { 0, 120, 240 };
+    /* Pinky / Inky / Clyde wait inside the house with staggered release:
+     * 2 s / 4 s / 6 s after the round starts, so all four ghosts appear. */
+    static const int REL[3]       = { 120, 240, 360 };
     static const int HOUSE_OFF[3] = { 0, -2, 2 };
     for (int i = 1; i < GHOST_COUNT; i++) {
         Ghost *g = &e->g[i];
@@ -423,7 +426,7 @@ void Entities_ResetPositions(Entities *e)
 
     static const int GCOL[GHOST_COUNT] = { 13, 13, 11, 15 };
     static const int GROW[GHOST_COUNT] = { 13, 16, 16, 16 };
-    static const int REL[GHOST_COUNT]  = { 0, 0, 120, 240 };
+    static const int REL[GHOST_COUNT]  = { 0, 120, 240, 360 };
     for (int i = 0; i < GHOST_COUNT; i++) {
         Ghost *g = &e->g[i];
         g->col = GCOL[i];
@@ -463,7 +466,9 @@ void Entities_PowerPellet(Entities *e, int level)
 
     for (int i = 0; i < GHOST_COUNT; i++) {
         Ghost *g = &e->g[i];
-        if (g->state == GHOST_EYES || g->inHouse) continue; /* unaffected */
+        if (g->state == GHOST_EYES) continue;   /* eyes are unaffected */
+        /* Ghosts still waiting in the house also turn frightened; they keep
+         * the state when released (see ReleaseFromHouse). */
 
         /* Classic instant reversal: in the signed-sub basis this is just a
          * dir flip. sub is untouched, so the sprite's pixel position does not
